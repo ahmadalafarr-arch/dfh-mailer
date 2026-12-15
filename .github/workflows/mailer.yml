@@ -54,7 +54,7 @@ jobs:
             python -m outreach.extract "${{ inputs.campaign }}"
           elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             if [ "${{ inputs.report }}" = "yes" ]; then R=--report; else R=; fi
-            python -m outreach.run --region "${{ inputs.region }}" $R
+            python -m outreach.run --slot $R              # manual runs follow the same one-per-slot rule
           else
             python -m outreach.run --slot
           fi
