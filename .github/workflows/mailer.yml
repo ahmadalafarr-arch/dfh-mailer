@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: "run | prepare | dnscheck | keygen"
+        description: "run | prepare | sample | dnscheck | keygen"
         default: run
       campaign:
         description: "campaign id (for prepare)"
@@ -46,7 +46,9 @@ jobs:
             exit 0
           fi
           python -m outreach.crypt open
-          if [ "${{ inputs.action }}" = "dnscheck" ]; then
+          if [ "${{ inputs.action }}" = "sample" ]; then
+            python -m outreach.sample "${{ inputs.campaign }}"
+          elif [ "${{ inputs.action }}" = "dnscheck" ]; then
             python -m outreach.dnscheck
           elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.action }}" = "prepare" ]; then
             python -m outreach.extract "${{ inputs.campaign }}"

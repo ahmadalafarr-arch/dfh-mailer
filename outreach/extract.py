@@ -158,6 +158,8 @@ def prepare(slug):
     ok = sum(1 for l in leads if l["email"] and l["check"] != "skip")
     print(f"prepared: {len(leads)} leads, {ok} sendable")
     mail_preview(cfg)
+    from .sample import main as sample
+    sample(slug)                                          # every campaign: a real example to Gmail + Zoho
 
 
 def mail_preview(cfg):
