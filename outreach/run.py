@@ -1,0 +1,319 @@
+"""Daily sender. Runs several times a day (one run per region's business morning).
+
+1. Reads the Zoho inbox: any reply from a lead's domain stops that lead; bounce notices mark the address bad.
+2. Pauses a campaign whose bounce rate passes 5% (after 10 sends) and alerts Ahmad.
+3. Sends what is due for leads of this run's region, only for campaigns with status: approved —
+   first e-mail, then follow-ups (same thread) after followup_days without a reply.
+   Limits: campaign daily_limit and a global DAILY_CAP (default 25) per day; random 25-70 s gaps.
+4. Last run of the day (--report) e-mails Ahmad an Arabic summary.
+
+Run: python -m outreach.run --region EU [--report]
+"""
+import argparse
+import email
+import os
+import random
+import re
+import time
+from datetime import date, datetime, timedelta, timezone
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from html import escape
+
+SIG_TEXT = """
+--
+Ahmad Alafar
+Founder | DomainForgeHub
+Domain Acquisition & Branding
+domainforgehub.com | hello@domainforgehub.com | linkedin.com/in/ahmadalafar
+"""
+SIG_HTML = """
+<table cellpadding="0" cellspacing="0" border="0" style="margin-top:18px;font-family:Arial,Helvetica,sans-serif">
+ <tr>
+  <td style="padding-right:14px;vertical-align:top">
+   <div style="font-size:17px;font-weight:bold;color:#111827;line-height:1.2">Ahmad Alafar</div>
+   <div style="font-size:13px;color:#4b5563;margin-top:2px">Founder</div>
+  </td>
+  <td style="border-left:3px solid #2563eb;padding-left:14px;vertical-align:top">
+   <div style="font-size:17px;font-weight:bold;line-height:1.2"><span style="color:#111827">Domain</span><span style="color:#2563eb">Forge</span><span style="color:#06b6d4">Hub</span></div>
+   <div style="font-size:13px;color:#4b5563;margin-top:2px">Domain Acquisition &amp; Branding</div>
+   <div style="font-size:13px;margin-top:4px">
+    <a href="https://domainforgehub.com" style="color:#2563eb;text-decoration:none">domainforgehub.com</a> <span style="color:#9ca3af">|</span>
+    <a href="mailto:hello@domainforgehub.com" style="color:#2563eb;text-decoration:none">hello@domainforgehub.com</a> <span style="color:#9ca3af">|</span>
+    <a href="https://www.linkedin.com/in/ahmadalafar" style="color:#2563eb;text-decoration:none">LinkedIn</a>
+   </div>
+  </td>
+ </tr>
+</table>
+"""
+
+
+def to_html(body):
+    paras = [p for p in body.strip().split("\n\n")]
+    out = "".join(f'<p style="margin:0 0 14px 0">{"<br>".join(escape(x) for x in p.splitlines())}</p>' for p in paras)
+    return f'<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#111827;line-height:1.5">{out}{SIG_HTML}</div>'
+from email.utils import formataddr, formatdate, make_msgid
+
+from .common import (do_not_contact, imap, load_campaign, load_state, campaigns, render, save_state, smtp,
+                     steps_for, today)
+
+DAILY_CAP = int(os.getenv("DAILY_CAP", "25"))
+# business-hour windows in UTC for each lead region (weekdays)
+WINDOWS = {"APAC": (0, 7), "ME": (4, 11), "EU": (7, 16), "US": (13, 21)}
+FREEMAIL = {"gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com", "icloud.com",
+            "me.com", "aol.com", "gmx.de", "gmx.net", "web.de", "t-online.de", "proton.me", "protonmail.com",
+            "zoho.com", "yandex.com", "mail.ru", "qq.com", "163.com"}
+
+
+def lead_key(l):
+    return l["email"]
+
+
+def check_inbox(active):
+    """active: {slug: (cfg, leads, state)}. Marks replies and bounces in state."""
+    pending = [(slug, l) for slug, (cfg, leads, st) in active.items() for l in leads
+               if st["leads"].get(lead_key(l), {}).get("sent") and not st["leads"][lead_key(l)].get("stopped")]
+    if not pending:
+        return []
+    events = []
+    m = imap()
+    try:
+        m.select("INBOX", readonly=True)
+        first = min(datetime.fromisoformat(st["leads"][lead_key(l)]["sent"][0]["at"]).date()
+                    for slug, l in pending for st in [active[slug][2]])
+        since = (first - timedelta(days=1)).strftime("%d-%b-%Y")
+        own = os.environ["ZOHO_USER"].split("@")[1].lower()
+        # replies: anything from the lead's domain (another person at the same company counts too)
+        doms = {}
+        for slug, l in pending:
+            doms.setdefault(l["email"].split("@")[1], []).append((slug, l))
+        for dom, items in doms.items():
+            if dom == own:
+                continue
+            groups = [(f"@{dom}", items)] if dom not in FREEMAIL else [(l["email"], [(sl, l)]) for sl, l in items]
+            for who, grp in groups:
+              typ, data = m.search(None, f'(SINCE {since} FROM "{who}")')
+              if typ == "OK" and data[0].split():
+                for slug, l in grp:
+                    s = active[slug][2]["leads"][lead_key(l)]
+                    if not s.get("stopped"):
+                        s["stopped"], s["stopped_at"] = "replied", today()
+                        events.append(("reply", slug, l))
+        # test leads (Ahmad's own address): a reply is any message from that exact address with "Re:"
+        for slug, l in pending:
+            s = active[slug][2]["leads"][lead_key(l)]
+            if l["email"] == os.getenv("REPORT_TO", "").lower() and not s.get("stopped"):
+                typ, data = m.search(None, f'(SINCE {since} FROM "{l["email"]}" SUBJECT "Re:")')
+                if typ == "OK" and data[0].split():
+                    s["stopped"], s["stopped_at"] = "replied", today()
+                    events.append(("reply", slug, l))
+        # bounces
+        ids = []
+        for sender in ("mailer-daemon", "postmaster", "mail delivery"):
+            typ, data = m.search(None, f'(SINCE {since} FROM "{sender}")')
+            if typ == "OK":
+                ids += data[0].split()
+        for i in set(ids):
+            typ, msg = m.fetch(i, "(RFC822)")
+            if typ != "OK":
+                continue
+            body = email.message_from_bytes(msg[0][1]).as_string().lower()
+            for slug, l in pending:
+                s = active[slug][2]["leads"][lead_key(l)]
+                if l["email"] in body and s.get("stopped") != "bounced":
+                    s["stopped"], s["stopped_at"] = "bounced", today()
+                    events.append(("bounce", slug, l))
+    finally:
+        try:
+            m.logout()
+        except Exception:
+            pass
+    return events
+
+
+def sent_today(states):
+    t = today()
+    return sum(1 for st in states for s in st["leads"].values() for x in s.get("sent", []) if x["at"][:10] == t)
+
+
+def due(cfg, l, s):
+    """Return the step index due now, or None."""
+    days = cfg.get("followup_days", [5, 12])
+    n = len(s.get("sent", []))
+    if s.get("stopped") or n > len(days):
+        return None
+    if n == 0:
+        return 0
+    last = datetime.fromisoformat(s["sent"][0]["at"]).date()
+    return n if (date.today() - last).days >= days[n - 1] else None
+
+
+def send_one(server, cfg, l, s, step):
+    subj, steps = steps_for(cfg, l)
+    if step >= len(steps):
+        return None
+    subject = render(subj, cfg, l).strip()
+    body = render(steps[step], cfg, l)
+    msg = MIMEMultipart("alternative")
+    msg.attach(MIMEText(body.rstrip() + "\n" + SIG_TEXT, "plain", "utf-8"))
+    msg.attach(MIMEText(to_html(body), "html", "utf-8"))
+    user = os.environ["ZOHO_USER"].strip()
+    msg["From"] = formataddr((os.getenv("FROM_NAME", "Ahmad Alafar"), user))
+    msg["To"] = l["email"]
+    msg["Date"] = formatdate(localtime=False)
+    mid = make_msgid(domain=user.split("@")[1])
+    msg["Message-ID"] = mid
+    if step == 0:
+        msg["Subject"] = subject
+    else:
+        first = s["sent"][0]["id"]
+        msg["Subject"] = "Re: " + subject
+        msg["In-Reply-To"] = first
+        msg["References"] = " ".join(x["id"] for x in s["sent"])
+    server.sendmail(user, [l["email"]], msg.as_string())
+    return {"step": step, "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "id": mid}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--region", default="EU")
+    ap.add_argument("--report", action="store_true")
+    ap.add_argument("--slot", action="store_true", help="send at most MAX_PER_RUN e-mails to leads whose window is open")
+    a = ap.parse_args()
+    region = a.region.upper()
+    now = datetime.now(timezone.utc)
+    if a.slot and now.hour * 60 + now.minute >= 15 * 60 + 40:
+        a.report = True                                   # last slot of the day sends the daily summary
+    max_run = int(os.getenv("MAX_PER_RUN", "1")) if a.slot else 10 ** 6
+
+    active = {}
+    for slug in campaigns():
+        cfg, leads = load_campaign(slug)
+        if cfg.get("status") in ("approved", "paused", "done") or load_state(slug)["leads"]:
+            active[slug] = (cfg, leads, load_state(slug))
+    if not active:
+        print("no campaigns")
+        return
+
+    events = check_inbox(active)
+    alerts = []
+    for slug, (cfg, leads, st) in active.items():
+        sent = [s for s in st["leads"].values() if s.get("sent")]
+        bounced = sum(1 for s in sent if s.get("stopped") == "bounced")
+        if len(sent) >= 10 and bounced / len(sent) > 0.05 and not st.get("paused"):
+            st["paused"] = f"bounce rate {bounced}/{len(sent)}"
+            alerts.append(f"أوقفت حملة {cfg.get('domain')} تلقائياً: نسبة الرسائل المرتدّة {bounced} من {len(sent)}.")
+
+    dnc = do_not_contact()
+    total_today = sent_today([v[2] for v in active.values()])
+    queue = []
+    for slug, (cfg, leads, st) in active.items():
+        if cfg.get("status") != "approved" or st.get("paused"):
+            continue
+        limit = int(cfg.get("daily_limit", 15))
+        camp_today = sent_today([st])
+        for l in leads:
+            if not l["email"] or l.get("check") == "skip" or l["email"] in dnc:
+                continue
+            reg = (l.get("region") or "EU").upper()
+            if a.slot:
+                lo, hi = WINDOWS.get(reg, WINDOWS["EU"])
+                if not (lo <= now.hour < hi):
+                    continue
+            elif reg != region:
+                continue
+            s = st["leads"].setdefault(lead_key(l), {"company": l["company"], "sent": []})
+            step = due(cfg, l, s)
+            if step is None:
+                continue
+            queue.append((0 if step else 1, slug, l, s, step))   # follow-ups first (they are time-sensitive)
+        queue_slug = [q for q in queue if q[1] == slug]
+        if len(queue_slug) > max(0, limit - camp_today):
+            keep = set(id(q) for q in sorted(queue_slug, key=lambda q: q[0])[: max(0, limit - camp_today)])
+            queue = [q for q in queue if q[1] != slug or id(q) in keep]
+    queue.sort(key=lambda q: q[0])
+    queue = queue[: max(0, min(DAILY_CAP - total_today, max_run))]
+
+    sent_now = []
+    if queue:
+        server = smtp()
+        try:
+            for n, (_, slug, l, s, step) in enumerate(queue):
+                cfg = active[slug][0]
+                try:
+                    rec = send_one(server, cfg, l, s, step)
+                except Exception as e:
+                    print(f"send failed: {type(e).__name__}")
+                    alerts.append(f"فشل الإرسال إلى {l['email']}: {type(e).__name__}")
+                    if "SMTPSenderRefused" in type(e).__name__ or "554" in str(e) or "550" in str(e)[:5]:
+                        break                                    # Zoho refused us: stop for today
+                    continue
+                if rec:
+                    s["sent"].append(rec)
+                    sent_now.append((slug, l, step))
+                    print(f"sent step {step}")
+                if n < len(queue) - 1:
+                    time.sleep(random.randint(25, 70))
+        finally:
+            try:
+                server.quit()
+            except Exception:
+                pass
+
+    for slug, (cfg, leads, st) in active.items():
+        save_state(slug, st)
+    print(f"{'slot' if a.slot else 'region ' + region}: {len(sent_now)} sent, {len(events)} inbox events, today {total_today + len(sent_now)}")
+
+    if a.report or alerts or any(e[0] == "reply" for e in events):
+        report(active, events, sent_now, alerts, full=a.report)
+
+
+def report(active, events, sent_now, alerts, full):
+    import smtplib
+    lines = []
+    for x in alerts:
+        lines.append(f"<p style='color:#b91c1c'><b>تنبيه:</b> {x}</p>")
+    for kind, slug, l in events:
+        if kind == "reply":
+            lines.append(f"<p>✉️ <b>رد جديد</b> من {l['company']} ({l['email']}) على حملة {active[slug][0].get('domain')}. "
+                         f"افتح بريدك في Zoho وتعامل معه.</p>")
+    if full:
+        for slug, (cfg, leads, st) in active.items():
+            S = st["leads"].values()
+            sent = [s for s in S if s.get("sent")]
+            rep = sum(1 for s in sent if s.get("stopped") == "replied")
+            bnc = sum(1 for s in sent if s.get("stopped") == "bounced")
+            done = sum(1 for s in sent if not s.get("stopped") and len(s["sent"]) > len(cfg.get("followup_days", [5, 12])))
+            waiting = len(sent) - rep - bnc - done
+            todo = sum(1 for l in leads if l["email"] and l.get("check") != "skip" and not st["leads"].get(l["email"], {}).get("sent"))
+            today_n = sum(1 for s in S for x in s.get("sent", []) if x["at"][:10] == today())
+            state = "موقوفة: " + st["paused"] if st.get("paused") else cfg.get("status")
+            lines.append(f"<h3 dir='ltr' style='text-align:right'>{cfg.get('domain')}</h3><ul>"
+                         f"<li>الحالة: {state}</li><li>أُرسل اليوم: {today_n}</li>"
+                         f"<li>راسلنا حتى الآن: {len(sent)} · ردّ: {rep} · مرتد: {bnc} · ينتظر متابعة: {waiting} · "
+                         f"انتهت متابعاته بلا رد: {done} · لم يُراسل بعد: {todo}</li></ul>")
+    if not lines:
+        return
+    to = os.getenv("REPORT_TO", "").strip()
+    if not to:
+        print("REPORT_TO not set; report skipped")
+        return
+    html = "<div dir='rtl' style='font-family:Arial,sans-serif;font-size:15px'><h2>تقرير التسويق</h2>" + "".join(lines) + "</div>"
+    msg = MIMEText(html, "html", "utf-8")
+    msg["Subject"] = "تقرير التسويق · " + today() + (" · رد جديد" if any(e[0] == "reply" for e in events) else "")
+    msg["From"] = os.environ["ZOHO_USER"].strip()
+    msg["To"] = to
+    s = smtp()
+    try:
+        s.sendmail(msg["From"], [to], msg.as_string())
+    finally:
+        s.quit()
+
+
+if __name__ == "__main__":
+    import sys
+    try:
+        main()
+    except Exception as e:                                  # public logs: no addresses or names
+        print(f"run failed: {type(e).__name__}")
+        sys.exit(1)

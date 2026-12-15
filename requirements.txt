@@ -1,0 +1,4 @@
+requests
+PyYAML
+dnspython
+cryptography

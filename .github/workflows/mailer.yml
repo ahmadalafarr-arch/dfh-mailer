@@ -1,0 +1,66 @@
+name: mailer
+on:
+  schedule:
+    - cron: "5,25,45 4-10 * * 1-5"
+    - cron: "5,25,45 13-15 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "run | prepare | dnscheck"
+        default: run
+      campaign:
+        description: "campaign id (for prepare)"
+        default: ""
+      region:
+        description: "EU | US | ME | APAC (manual run)"
+        default: EU
+      report:
+        description: "send report (yes/no)"
+        default: "no"
+permissions:
+  contents: write
+concurrency: mailer
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -q -r requirements.txt
+      - name: Work
+        env:
+          DATA_KEY: ${{ secrets.DATA_KEY }}
+          ZOHO_USER: ${{ secrets.ZOHO_USER }}
+          ZOHO_APP_PASSWORD: ${{ secrets.ZOHO_APP_PASSWORD }}
+          ZOHO_REGION: ${{ vars.ZOHO_REGION }}
+          REPORT_TO: ${{ secrets.REPORT_TO }}
+          MV_API_KEY: ${{ secrets.MV_API_KEY }}
+          DAILY_CAP: ${{ vars.DAILY_CAP || '25' }}
+        run: |
+          python -m outreach.crypt open
+          if [ "${{ inputs.action }}" = "dnscheck" ]; then
+            python -m outreach.dnscheck
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.action }}" = "prepare" ]; then
+            python -m outreach.extract "${{ inputs.campaign }}"
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if [ "${{ inputs.report }}" = "yes" ]; then R=--report; else R=; fi
+            python -m outreach.run --region "${{ inputs.region }}" $R
+          else
+            python -m outreach.run --slot
+          fi
+      - name: Save (encrypted)
+        if: always()
+        env:
+          DATA_KEY: ${{ secrets.DATA_KEY }}
+        run: |
+          python -m outreach.crypt seal || exit 0
+          git config user.name "mailer-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add data.enc
+          git diff --cached --quiet && exit 0
+          git commit -q -m "update"
+          for i in 1 2 3; do git pull --rebase -q && git push -q && break; sleep 5; done
