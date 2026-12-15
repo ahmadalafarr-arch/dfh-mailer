@@ -83,6 +83,31 @@ def seal():
     ENC.write_bytes(encrypt(_tar(DATA, "data")))
 
 
+def keygen():
+    """Create a fresh key pair inside the run: public key -> pubkey.txt (committed),
+    private key -> e-mailed only to Ahmad (REPORT_TO) so he can store it as the DATA_KEY secret.
+    Nobody else ever sees the private key; old data.enc (other key) is removed."""
+    from email.mime.text import MIMEText
+    from .common import smtp
+    k = X25519PrivateKey.generate()
+    from cryptography.hazmat.primitives.serialization import NoEncryption, PrivateFormat
+    priv = base64.b64encode(k.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())).decode()
+    PUB.write_text(base64.b64encode(k.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)).decode() + "\n")
+    if ENC.exists():
+        ENC.unlink()
+    to = os.environ["REPORT_TO"].strip()
+    body = ("<div dir='rtl' style='font-family:Arial;font-size:15px'><p>هذا مفتاح التشفير الخاص بأداة الإرسال dfh-mailer.</p>"
+            "<p>انسخه كما هو، وضعه في GitHub في سرّ جديد اسمه <b>DATA_KEY</b> في مستودع dfh-mailer، ثم احذف هذا الإيميل.</p>"
+            f"<p dir='ltr' style='font-family:monospace;font-size:16px;background:#f3f4f6;padding:10px'>{priv}</p></div>")
+    msg = MIMEText(body, "html", "utf-8")
+    msg["Subject"], msg["From"], msg["To"] = "مفتاح DATA_KEY لأداة الإرسال", os.environ["ZOHO_USER"].strip(), to
+    s = smtp()
+    try:
+        s.sendmail(msg["From"], [to], msg.as_string())
+    finally:
+        s.quit()
+
+
 def pack(folder, out):
     Path(out).write_bytes(encrypt(_tar(folder, "data")))
 
@@ -93,6 +118,8 @@ if __name__ == "__main__":
         open_()
     elif cmd == "seal":
         seal()
+    elif cmd == "keygen":
+        keygen()
     elif cmd == "pack":
         pack(sys.argv[2], sys.argv[3])
     print("ok")

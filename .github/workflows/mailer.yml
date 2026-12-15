@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: "run | prepare | dnscheck"
+        description: "run | prepare | dnscheck | keygen"
         default: run
       campaign:
         description: "campaign id (for prepare)"
@@ -41,6 +41,10 @@ jobs:
           MV_API_KEY: ${{ secrets.MV_API_KEY }}
           DAILY_CAP: ${{ vars.DAILY_CAP || '25' }}
         run: |
+          if [ "${{ inputs.action }}" = "keygen" ]; then
+            python -m outreach.crypt keygen
+            exit 0
+          fi
           python -m outreach.crypt open
           if [ "${{ inputs.action }}" = "dnscheck" ]; then
             python -m outreach.dnscheck
@@ -57,10 +61,10 @@ jobs:
         env:
           DATA_KEY: ${{ secrets.DATA_KEY }}
         run: |
-          python -m outreach.crypt seal || exit 0
+          [ "${{ inputs.action }}" = "keygen" ] || python -m outreach.crypt seal || exit 0
           git config user.name "mailer-bot"
           git config user.email "actions@users.noreply.github.com"
-          git add -A data.enc incoming
+          git add -A data.enc incoming pubkey.txt
           git diff --cached --quiet && exit 0
           git commit -q -m "update"
           for i in 1 2 3; do git pull --rebase -q && git push -q && break; sleep 5; done
