@@ -60,7 +60,7 @@ jobs:
           python -m outreach.crypt seal || exit 0
           git config user.name "mailer-bot"
           git config user.email "actions@users.noreply.github.com"
-          git add data.enc
+          git add -A data.enc incoming
           git diff --cached --quiet && exit 0
           git commit -q -m "update"
           for i in 1 2 3; do git pull --rebase -q && git push -q && break; sleep 5; done

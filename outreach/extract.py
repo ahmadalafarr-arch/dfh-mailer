@@ -117,6 +117,8 @@ def millionverifier(email):
 
 
 def prepare(slug):
+    global slug_now
+    slug_now = slug
     cfg, leads = load_campaign(slug)
     seen = set()
     redo = os.getenv("RECHECK") == "1"
@@ -155,6 +157,32 @@ def prepare(slug):
     write_preview(slug, cfg, leads)
     ok = sum(1 for l in leads if l["email"] and l["check"] != "skip")
     print(f"prepared: {len(leads)} leads, {ok} sendable")
+    mail_preview(cfg)
+
+
+def mail_preview(cfg):
+    """E-mail the review page to Ahmad (the repository itself only holds encrypted data)."""
+    to = os.getenv("REPORT_TO", "").strip()
+    if not to:
+        return
+    from email.mime.application import MIMEApplication
+    from email.mime.multipart import MIMEMultipart
+    from email.mime.text import MIMEText
+    from .common import smtp
+    md = (CAMPAIGNS / slug_now / "preview.md").read_bytes()
+    msg = MIMEMultipart()
+    msg["Subject"] = f"مراجعة حملة {cfg.get('domain')} — بانتظار موافقتك"
+    msg["From"], msg["To"] = os.environ["ZOHO_USER"].strip(), to
+    msg.attach(MIMEText("<div dir='rtl' style='font-family:Arial'>ملف المراجعة مرفق: كل الرسائل، ثم نماذج التواصل اليدوية في آخره. "
+                        "لا يُرسل شيء قبل موافقتك.</div>", "html", "utf-8"))
+    att = MIMEApplication(md, Name="review.md")
+    att["Content-Disposition"] = 'attachment; filename="review.md"'
+    msg.attach(att)
+    s = smtp()
+    try:
+        s.sendmail(msg["From"], [to], msg.as_string())
+    finally:
+        s.quit()
 
 
 def write_preview(slug, cfg, leads):
