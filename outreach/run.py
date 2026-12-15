@@ -11,6 +11,7 @@ Run: python -m outreach.run --region EU [--report]
 """
 import argparse
 import email
+import json
 import os
 import random
 import re
@@ -54,7 +55,7 @@ def to_html(body):
     return f'<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#111827;line-height:1.5">{out}{SIG_HTML}</div>'
 from email.utils import formataddr, formatdate, make_msgid
 
-from .common import (do_not_contact, imap, load_campaign, load_state, campaigns, render, save_state, smtp,
+from .common import (STATE, do_not_contact, imap, load_campaign, load_state, campaigns, render, save_state, smtp,
                      steps_for, today)
 
 DAILY_CAP = int(os.getenv("DAILY_CAP", "25"))
@@ -182,8 +183,13 @@ def main():
     a = ap.parse_args()
     region = a.region.upper()
     now = datetime.now(timezone.utc)
-    if a.slot and now.hour * 60 + now.minute >= 15 * 60 + 40:
-        a.report = True                                   # last slot of the day sends the daily summary
+    meta_p = STATE / "_meta.json"
+    meta = json.loads(meta_p.read_text()) if meta_p.exists() else {}
+    if a.slot and now.weekday() < 5 and now.hour * 60 + now.minute >= 15 * 60 + 40 and meta.get("report") != today():
+        a.report = True                                   # once a day, after the last sending window
+        meta["report"] = today()
+        STATE.mkdir(parents=True, exist_ok=True)
+        meta_p.write_text(json.dumps(meta))
     max_run = int(os.getenv("MAX_PER_RUN", "1")) if a.slot else 10 ** 6
 
     active = {}
@@ -218,7 +224,7 @@ def main():
             reg = (l.get("region") or "EU").upper()
             if a.slot:
                 lo, hi = WINDOWS.get(reg, WINDOWS["EU"])
-                if not (lo <= now.hour < hi):
+                if now.weekday() >= 5 or not (lo <= now.hour < hi):     # weekdays, business hours only
                     continue
             elif reg != region:
                 continue

@@ -19,11 +19,12 @@ on:
         default: "no"
 permissions:
   contents: write
+  actions: write
 concurrency: mailer
 jobs:
   go:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 340
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -70,3 +71,16 @@ jobs:
           git diff --cached --quiet && exit 0
           git commit -q -m "update"
           for i in 1 2 3; do git pull --rebase -q && git push -q && break; sleep 5; done
+      - name: Wait, then start the next run (self-scheduling chain; GitHub cron is only a backup)
+        if: always() && (github.event_name == 'schedule' || inputs.action == 'run')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            N=$(gh run list -R "${{ github.repository }}" -w mailer.yml -e workflow_dispatch --json status -q '[.[]|select(.status!="completed")]|length')
+            [ "$N" -gt 0 ] && { echo "chain alive"; exit 0; }
+          fi
+          W=$(python -m outreach.nextslot)
+          echo "next run in $W s"
+          sleep "$W"
+          gh workflow run mailer.yml -R "${{ github.repository }}" -f action=run
