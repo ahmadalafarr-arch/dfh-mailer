@@ -201,7 +201,15 @@ def main():
         print("no campaigns")
         return
 
-    events = check_inbox(active)
+    # inbox check at most once an hour (each IMAP login from GitHub's US servers makes Zoho send a login notice)
+    last = meta.get("inbox_at", "")
+    if not a.slot or a.report or not last or (now - datetime.fromisoformat(last)).total_seconds() >= 3600:
+        events = check_inbox(active)
+        meta["inbox_at"] = now.isoformat(timespec="seconds")
+        STATE.mkdir(parents=True, exist_ok=True)
+        meta_p.write_text(json.dumps(meta))
+    else:
+        events = []
     alerts = []
     for slug, (cfg, leads, st) in active.items():
         sent = [s for s in st["leads"].values() if s.get("sent")]
