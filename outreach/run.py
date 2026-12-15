@@ -84,22 +84,39 @@ def check_inbox(active):
                     for slug, l in pending for st in [active[slug][2]])
         since = (first - timedelta(days=1)).strftime("%d-%b-%Y")
         own = os.environ["ZOHO_USER"].split("@")[1].lower()
-        # replies: anything from the lead's domain (another person at the same company counts too)
+        # replies: anything from the lead's domain (another person at the same company counts too).
+        # Automatic answers (out-of-office, "we received your message", ticket systems) do NOT stop follow-ups.
+        recheck = [(slug, l) for slug, (cfg, leads, st) in active.items() for l in leads
+                   if st["leads"].get(lead_key(l), {}).get("stopped") == "replied"
+                   and not st["leads"][lead_key(l)].get("reply_checked")]
         doms = {}
-        for slug, l in pending:
+        for slug, l in pending + recheck:
             doms.setdefault(l["email"].split("@")[1], []).append((slug, l))
         for dom, items in doms.items():
             if dom == own:
                 continue
             groups = [(f"@{dom}", items)] if dom not in FREEMAIL else [(l["email"], [(sl, l)]) for sl, l in items]
             for who, grp in groups:
-              typ, data = m.search(None, f'(SINCE {since} FROM "{who}")')
-              if typ == "OK" and data[0].split():
+                typ, data = m.search(None, f'(SINCE {since} FROM "{who}")')
+                ids = data[0].split() if typ == "OK" else []
+                if not ids:
+                    continue
+                kinds = [classify(m, i) for i in ids]
+                human = any(k == "human" for k in kinds)
                 for slug, l in grp:
                     s = active[slug][2]["leads"][lead_key(l)]
-                    if not s.get("stopped"):
-                        s["stopped"], s["stopped_at"] = "replied", today()
-                        events.append(("reply", slug, l))
+                    s["reply_checked"] = True
+                    if human:
+                        if s.get("stopped") != "replied":
+                            s["stopped"], s["stopped_at"] = "replied", today()
+                            events.append(("reply", slug, l))
+                    else:
+                        if s.get("stopped") == "replied":           # earlier run counted an auto-reply: undo
+                            s.pop("stopped", None)
+                            s.pop("stopped_at", None)
+                        if not s.get("auto_reply"):
+                            s["auto_reply"] = today()
+                            events.append(("auto", slug, l))
         # test leads (Ahmad's own address): a reply is any message from that exact address with "Re:"
         for slug, l in pending:
             s = active[slug][2]["leads"][lead_key(l)]
@@ -130,6 +147,40 @@ def check_inbox(active):
         except Exception:
             pass
     return events
+
+
+AUTO_SUBJECT = re.compile(
+    r"(auto(matic)?[ -]?(reply|response|antwort)|out of (the )?office|abwesen|away from|on (annual )?leave|"
+    r"vacation|holiday|we (have )?received your|thank(s| you) for (contacting|reaching|your (e-?mail|message|enquiry|inquiry))|"
+    r"(ticket|case|request) (#|no|number|id|received|created)|\[#|\(#|has been received|delivery (status|notification))", re.I)
+AUTO_BODY = re.compile(
+    r"(this is an automated|auto-?generated|do not reply to this|please do not reply|we('ve| have) received your (e-?mail|message|request)|"
+    r"one of our (team|agents|representatives) will|will get back to you (shortly|soon|within)|your (ticket|request) (number|id|#)|"
+    r"currently out of (the )?office|i am (currently )?(away|on leave|out of))", re.I)
+
+
+def classify(m, msg_id):
+    """'auto' for out-of-office / acknowledgement / ticket-system answers, else 'human'."""
+    typ, d = m.fetch(msg_id, "(BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.3000>)")
+    if typ != "OK":
+        return "human"
+    raw = b"".join(x[1] for x in d if isinstance(x, tuple))
+    msg = email.message_from_bytes(raw)
+    h = {k.lower(): str(v).lower() for k, v in msg.items()}
+    if h.get("auto-submitted", "no") not in ("", "no") or "x-autoreply" in h or "x-autorespond" in h \
+            or h.get("precedence", "") in ("auto_reply", "bulk", "junk", "list") or "x-autoreply-from" in h \
+            or any(k.startswith("x-zendesk") or k.startswith("x-freshdesk") or k.startswith("x-hubspot") for k in h):
+        return "auto"
+    subj = h.get("subject", "")
+    try:
+        from email.header import decode_header, make_header
+        subj = str(make_header(decode_header(msg.get("subject", "")))).lower()
+    except Exception:
+        pass
+    text = raw.decode("utf-8", "ignore")
+    if AUTO_SUBJECT.search(subj) or AUTO_BODY.search(text):
+        return "auto"
+    return "human"
 
 
 def sent_today(states):
@@ -288,6 +339,9 @@ def report(active, events, sent_now, alerts, full):
     for x in alerts:
         lines.append(f"<p style='color:#b91c1c'><b>تنبيه:</b> {x}</p>")
     for kind, slug, l in events:
+        if kind == "auto":
+            lines.append(f"<p>🤖 رد آلي (غياب أو تأكيد استلام) من {l['company']} على حملة {active[slug][0].get('domain')}. "
+                         "المتابعات مستمرة، لا تحتاج إلى فعل شيء.</p>")
         if kind == "reply":
             lines.append(f"<p>✉️ <b>رد جديد</b> من {l['company']} ({l['email']}) على حملة {active[slug][0].get('domain')}. "
                          f"افتح بريدك في Zoho وتعامل معه.</p>")
@@ -296,6 +350,7 @@ def report(active, events, sent_now, alerts, full):
             S = st["leads"].values()
             sent = [s for s in S if s.get("sent")]
             rep = sum(1 for s in sent if s.get("stopped") == "replied")
+            auto = sum(1 for s in sent if s.get("auto_reply") and s.get("stopped") != "replied")
             bnc = sum(1 for s in sent if s.get("stopped") == "bounced")
             done = sum(1 for s in sent if not s.get("stopped") and len(s["sent"]) > len(cfg.get("followup_days", [5, 12])))
             waiting = len(sent) - rep - bnc - done
@@ -304,7 +359,7 @@ def report(active, events, sent_now, alerts, full):
             state = "موقوفة: " + st["paused"] if st.get("paused") else cfg.get("status")
             lines.append(f"<h3 dir='ltr' style='text-align:right'>{cfg.get('domain')}</h3><ul>"
                          f"<li>الحالة: {state}</li><li>أُرسل اليوم: {today_n}</li>"
-                         f"<li>راسلنا حتى الآن: {len(sent)} · ردّ: {rep} · مرتد: {bnc} · ينتظر متابعة: {waiting} · "
+                         f"<li>راسلنا حتى الآن: {len(sent)} · ردّ: {rep} · رد آلي: {auto} · مرتد: {bnc} · ينتظر متابعة: {waiting} · "
                          f"انتهت متابعاته بلا رد: {done} · لم يُراسل بعد: {todo}</li></ul>")
     if not lines:
         return
