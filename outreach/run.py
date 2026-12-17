@@ -103,10 +103,15 @@ def check_inbox(active):
                     continue
                 kinds = [classify(m, i) for i in ids]
                 human = any(k == "human" for k in kinds)
+                bounced = not human and any(k == "bounce" for k in kinds)
                 for slug, l in grp:
                     s = active[slug][2]["leads"][lead_key(l)]
                     s["reply_checked"] = True
-                    if human:
+                    if bounced:
+                        if s.get("stopped") != "bounced":
+                            s["stopped"], s["stopped_at"] = "bounced", today()
+                            events.append(("bounce", slug, l))
+                    elif human:
                         if s.get("stopped") != "replied":
                             s["stopped"], s["stopped_at"] = "replied", today()
                             events.append(("reply", slug, l))
@@ -159,14 +164,25 @@ AUTO_BODY = re.compile(
     r"currently out of (the )?office|i am (currently )?(away|on leave|out of))", re.I)
 
 
+LIST_REJECT = re.compile(r"(mailing list|non-?member|members-only|held (until|for)|moderator|not allowed to post|"
+                         r"undeliverable|delivery (has )?failed|address not found|no such user|mailbox (unavailable|full))", re.I)
+
+
 def classify(m, msg_id):
-    """'auto' for out-of-office / acknowledgement / ticket-system answers, else 'human'."""
+    """'bounce' for mailing-list rejections / delivery failures (the address never reaches a person),
+    'auto' for out-of-office / acknowledgement / ticket-system answers, else 'human'."""
     typ, d = m.fetch(msg_id, "(BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.3000>)")
     if typ != "OK":
         return "human"
     raw = b"".join(x[1] for x in d if isinstance(x, tuple))
     msg = email.message_from_bytes(raw)
     h = {k.lower(): str(v).lower() for k, v in msg.items()}
+    sender = h.get("from", "") + " " + h.get("sender", "") + " " + h.get("return-path", "")
+    subj0 = h.get("subject", "")
+    if re.search(r"(-owner@|-bounces@|mailer-daemon|postmaster@)", sender) or \
+            ("list-id" in h and LIST_REJECT.search(subj0 + " " + raw.decode("utf-8", "ignore")[:3000])) or \
+            re.search(r"(request to mailing list .* rejected|held for moderation|undeliverable|delivery status notification)", subj0):
+        return "bounce"
     if h.get("auto-submitted", "no") not in ("", "no") or "x-autoreply" in h or "x-autorespond" in h \
             or h.get("precedence", "") in ("auto_reply", "bulk", "junk", "list") or "x-autoreply-from" in h \
             or any(k.startswith("x-zendesk") or k.startswith("x-freshdesk") or k.startswith("x-hubspot") for k in h):
