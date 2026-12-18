@@ -199,6 +199,21 @@ def classify(m, msg_id):
     return "human"
 
 
+def other_busy(active, slug, now):
+    """True if another live campaign (older = listed in 'priority' before this one) sent today or has e-mails due today."""
+    me = active[slug][0].get("priority", 0)
+    for other, (cfg, leads, st) in active.items():
+        if other == slug or cfg.get("status") != "approved" or st.get("paused") or cfg.get("priority", 0) > me:
+            continue
+        if sent_today([st]):
+            return True
+        for l in leads:
+            s = st["leads"].get(l["email"]) if l.get("email") else None
+            if l.get("email") and l.get("check") != "skip" and due(cfg, l, s or {"sent": []}) is not None:
+                return True
+    return False
+
+
 def sent_today(states):
     t = today()
     return sum(1 for st in states for s in st["leads"].values() for x in s.get("sent", []) if x["at"][:10] == t)
@@ -291,6 +306,8 @@ def main():
     for slug, (cfg, leads, st) in active.items():
         if cfg.get("status") != "approved" or st.get("paused"):
             continue
+        if cfg.get("exclusive") and other_busy(active, slug, now):
+            continue                       # never share a day with an earlier campaign (its sends/follow-ups win)
         limit = int(cfg.get("daily_limit", 15))
         camp_today = sent_today([st])
         for l in leads:

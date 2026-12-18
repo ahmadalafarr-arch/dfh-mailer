@@ -85,7 +85,11 @@ def steps_for(cfg, lead):
     a = (cfg.get("angles") or {}).get(lead.get("angle") or "default") or (cfg.get("angles") or {}).get("default")
     if not a:
         raise ValueError(f"no angle '{lead.get('angle')}' and no 'default' angle in campaign")
-    return a["subject"], a["steps"]
+    subjects = a.get("subjects") or [a["subject"]]
+    # a different subject per company, stable for the whole thread (follow-ups reuse it with "Re:")
+    import hashlib
+    i = int(hashlib.sha1((lead.get("email") or lead.get("company", "")).encode()).hexdigest(), 16) % len(subjects)
+    return subjects[i], a["steps"]
 
 
 # ---------- Zoho ----------
