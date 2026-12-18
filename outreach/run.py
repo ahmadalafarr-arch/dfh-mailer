@@ -141,6 +141,9 @@ def check_inbox(active):
             if typ != "OK":
                 continue
             body = email.message_from_bytes(msg[0][1]).as_string().lower()
+            # "delayed" warnings (4.x.x, server still retrying) are not bounces; only a final failure counts
+            if ("action: delayed" in body or "warning message only" in body) and "action: failed" not in body:
+                continue
             for slug, l in pending:
                 s = active[slug][2]["leads"][lead_key(l)]
                 if l["email"] in body and s.get("stopped") != "bounced":
@@ -179,6 +182,9 @@ def classify(m, msg_id):
     h = {k.lower(): str(v).lower() for k, v in msg.items()}
     sender = h.get("from", "") + " " + h.get("sender", "") + " " + h.get("return-path", "")
     subj0 = h.get("subject", "")
+    low = raw.decode("utf-8", "ignore").lower()
+    if ("action: delayed" in low or "warning message only" in low) and "action: failed" not in low:
+        return "auto"
     if re.search(r"(-owner@|-bounces@|mailer-daemon|postmaster@)", sender) or \
             ("list-id" in h and LIST_REJECT.search(subj0 + " " + raw.decode("utf-8", "ignore")[:3000])) or \
             re.search(r"(request to mailing list .* rejected|held for moderation|undeliverable|delivery status notification)", subj0):
@@ -293,6 +299,18 @@ def main():
     else:
         events = []
     alerts = []
+    # one-time repair: a "delayed" warning (not a real bounce) for info@uniteonline.co on 18 Dec
+    if not meta.get("fix_delayed_1"):
+        for slug, (cfg, leads, st) in active.items():
+            for l in leads:
+                if (l.get("email") or "").lower() == "info@uniteonline.co":
+                    s = st["leads"].get(lead_key(l), {})
+                    if s.get("stopped") == "bounced":
+                        s.pop("stopped", None); s.pop("stopped_at", None)
+                        if str(st.get("paused", "")).startswith("bounce rate"):
+                            st.pop("paused", None)
+        meta["fix_delayed_1"] = True
+        meta_p.write_text(json.dumps(meta))
     for slug, (cfg, leads, st) in active.items():
         sent = [s for s in st["leads"].values() if s.get("sent")]
         bounced = sum(1 for s in sent if s.get("stopped") == "bounced")
