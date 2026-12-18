@@ -72,7 +72,7 @@ jobs:
           git commit -q -m "update"
           for i in 1 2 3; do git pull --rebase -q && git push -q && break; sleep 5; done
       - name: Wait, then start the next run (self-scheduling chain; GitHub cron is only a backup)
-        if: always() && (github.event_name == 'schedule' || inputs.action == 'run')
+        if: always() && (github.event_name == 'schedule' || inputs.action == 'run' || inputs.action == 'prepare' || inputs.action == 'sample')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -83,6 +83,8 @@ jobs:
           W=$(python -m outreach.nextslot)
           echo "next run in $W s"
           sleep "$W"
+          Q=$(gh run list -R "${{ github.repository }}" -w mailer.yml --json status -q '[.[]|select(.status=="queued" or .status=="pending" or .status=="waiting" or .status=="requested")]|length')
+          [ "$Q" -gt 0 ] && { echo "another run is queued; it continues the chain"; exit 0; }
           for i in 1 2 3 4 5 6; do
             gh workflow run mailer.yml -R "${{ github.repository }}" -f action=run && exit 0
             echo "dispatch failed, retry $i"; sleep $((i * 30))
