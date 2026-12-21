@@ -80,7 +80,7 @@ jobs:
             N=$(gh run list -R "${{ github.repository }}" -w mailer.yml -e workflow_dispatch --json status -q '[.[]|select(.status!="completed")]|length')
             [ "$N" -gt 0 ] && { echo "chain alive"; exit 0; }
           fi
-          W=$(python -m outreach.nextslot)
+          W=$(python -m outreach.nextslot 2>/dev/null || echo 900)   # fallback: a failed checkout must not break the chain
           echo "next run in $W s"
           sleep "$W"
           Q=$(gh run list -R "${{ github.repository }}" -w mailer.yml --json status -q '[.[]|select(.status=="queued" or .status=="pending" or .status=="waiting" or .status=="requested")]|length')
