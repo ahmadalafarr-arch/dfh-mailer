@@ -49,10 +49,10 @@ SIG_HTML = """
 """
 
 
-def to_html(body):
+def to_html(body, sig=True):
     paras = [p for p in body.strip().split("\n\n")]
     out = "".join(f'<p style="margin:0 0 14px 0">{"<br>".join(escape(x) for x in p.splitlines())}</p>' for p in paras)
-    return f'<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#111827;line-height:1.5">{out}{SIG_HTML}</div>'
+    return f'<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#111827;line-height:1.5">{out}{SIG_HTML if sig else ""}</div>'
 from email.utils import formataddr, formatdate, make_msgid
 
 from .common import (STATE, do_not_contact, imap, load_campaign, load_state, campaigns, render, save_state, smtp,
@@ -246,8 +246,9 @@ def send_one(server, cfg, l, s, step):
     subject = render(subj, cfg, l).strip()
     body = render(steps[step], cfg, l)
     msg = MIMEMultipart("alternative")
-    msg.attach(MIMEText(body.rstrip() + "\n" + SIG_TEXT, "plain", "utf-8"))
-    msg.attach(MIMEText(to_html(body), "html", "utf-8"))
+    sig = cfg.get("signature", True)          # campaign option: signature: false -> no signature block
+    msg.attach(MIMEText(body.rstrip() + ("\n" + SIG_TEXT if sig else "\n"), "plain", "utf-8"))
+    msg.attach(MIMEText(to_html(body, sig), "html", "utf-8"))
     user = os.environ["ZOHO_USER"].strip()
     msg["From"] = formataddr((os.getenv("FROM_NAME", "Ahmad Alafar"), user))
     msg["To"] = l["email"]
