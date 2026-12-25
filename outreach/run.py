@@ -211,6 +211,8 @@ def other_busy(active, slug, now):
     for other, (cfg, leads, st) in active.items():
         if other == slug or cfg.get("status") != "approved" or st.get("paused") or cfg.get("priority", 0) > me:
             continue
+        if cfg.get("start") and today() < str(cfg["start"]):
+            continue                       # not started yet: does not block anyone
         if sent_today([st]):
             return True
         for l in leads:
@@ -324,6 +326,8 @@ def main():
     for slug, (cfg, leads, st) in active.items():
         if cfg.get("status") != "approved" or st.get("paused"):
             continue
+        if cfg.get("start") and today() < str(cfg["start"]):
+            continue                       # campaign start date (YYYY-MM-DD) not reached
         if cfg.get("exclusive") and other_busy(active, slug, now):
             continue                       # never share a day with an earlier campaign (its sends/follow-ups win)
         limit = int(cfg.get("daily_limit", 15))
