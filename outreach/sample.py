@@ -28,7 +28,8 @@ def main(slug):
 
 if __name__ == "__main__":
     try:
-        main(sys.argv[1])
+        for slug in sys.argv[1].split(","):          # several campaigns: c003-x,c004-y
+            main(slug.strip())
     except Exception as e:
         print(f"sample failed: {type(e).__name__}")
         sys.exit(1)
