@@ -58,7 +58,7 @@ from email.utils import formataddr, formatdate, make_msgid
 from .common import (STATE, do_not_contact, imap, load_campaign, load_state, campaigns, render, save_state, smtp,
                      steps_for, today)
 
-DAILY_CAP = int(os.getenv("DAILY_CAP", "25"))
+DAILY_CAP = int(os.getenv("DAILY_CAP", "40"))
 # business-hour windows in UTC for each lead region (weekdays)
 WINDOWS = {"APAC": (0, 7), "ME": (4, 11), "EU": (7, 16), "US": (13, 21)}
 FREEMAIL = {"gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com", "icloud.com",

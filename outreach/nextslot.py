@@ -1,5 +1,5 @@
 """Print how many seconds the chain should wait before the next run:
-10-20 minutes (random) while any sending window is open on a weekday, otherwise until the next window opens
+8-14 minutes (random) while any sending window is open on a weekday, otherwise until the next window opens
 (capped at 5 h so a single job never hits GitHub's 6 h limit)."""
 import random
 from datetime import datetime, timedelta, timezone
@@ -14,7 +14,7 @@ def open_at(t):
 
 
 if open_at(now):
-    wait = random.randint(600, 1200)
+    wait = random.randint(480, 840)   # 8-14 min: room for 40 e-mails in the 8-hour US window
 else:
     t = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
     while not open_at(t):
