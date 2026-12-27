@@ -31,12 +31,12 @@ domainforgehub.com | hello@domainforgehub.com | linkedin.com/in/ahmadalafar
 SIG_HTML = """
 <table cellpadding="0" cellspacing="0" border="0" style="margin-top:18px;font-family:Arial,Helvetica,sans-serif">
  <tr>
-  <td style="padding-right:14px;vertical-align:top">
-   <div style="font-size:17px;font-weight:bold;color:#111827;line-height:1.2">Ahmad Alafar</div>
+  <td style="padding-right:14px;vertical-align:top;white-space:nowrap">
+   <div style="font-size:16px;font-weight:bold;color:#111827;line-height:1.2;white-space:nowrap">Ahmad Alafar</div>
    <div style="font-size:13px;color:#4b5563;margin-top:2px">Founder</div>
   </td>
   <td style="border-left:3px solid #2563eb;padding-left:14px;vertical-align:top">
-   <div style="font-size:17px;font-weight:bold;line-height:1.2"><span style="color:#111827">Domain</span><span style="color:#2563eb">Forge</span><span style="color:#06b6d4">Hub</span></div>
+   <div style="font-size:17px;font-weight:bold;line-height:1.2;white-space:nowrap"><span style="color:#111827">Domain</span><span style="color:#2563eb">Forge</span><span style="color:#06b6d4">Hub</span></div>
    <div style="font-size:13px;color:#4b5563;margin-top:2px">Domain Acquisition &amp; Branding</div>
    <div style="font-size:13px;margin-top:4px">
     <a href="https://domainforgehub.com" style="color:#2563eb;text-decoration:none">domainforgehub.com</a> <span style="color:#9ca3af">|</span>
