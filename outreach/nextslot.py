@@ -14,7 +14,7 @@ def open_at(t):
 
 
 if open_at(now):
-    wait = random.randint(480, 840)   # 8-14 min: room for 40 e-mails in the 8-hour US window
+    wait = random.randint(420, 600)   # 7-10 min: room for ~50 e-mails in the 8-hour US window
 else:
     t = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
     while not open_at(t):
