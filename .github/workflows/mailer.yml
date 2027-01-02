@@ -66,6 +66,7 @@ jobs:
         env:
           DATA_KEY: ${{ secrets.DATA_KEY }}
         run: |
+          [ "${{ inputs.action }}" = "keygen" ] || python -m outreach.mkstatus || true
           [ "${{ inputs.action }}" = "keygen" ] || python -m outreach.crypt seal || exit 0
           git config user.name "mailer-bot"
           git config user.email "actions@users.noreply.github.com"
