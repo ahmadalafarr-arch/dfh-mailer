@@ -389,6 +389,36 @@ def main():
         report(active, events, sent_now, alerts, full=a.report)
 
 
+def add_workdays(d, n):
+    while n > 0:
+        d += timedelta(days=1)
+        if d.weekday() < 5:
+            n -= 1
+    return d
+
+
+def est_end(cfg, firsts, todo):
+    """Rough end date: remaining first e-mails at daily_limit on weekdays, then the last follow-up."""
+    last_gap = max(cfg.get("followup_days", [5, 12]))
+    limit = max(1, int(cfg.get("daily_limit", 15)))
+    base = date.today()
+    st = cfg.get("start")
+    if st and str(st) > today():
+        base = date.fromisoformat(str(st)) - timedelta(days=1)
+    if todo:
+        last_first = add_workdays(base, -(-todo // limit))
+    elif firsts:
+        last_first = date.fromisoformat(firsts[-1])
+    else:
+        return "—"
+    end = last_first + timedelta(days=last_gap)
+    while end.weekday() >= 5:
+        end += timedelta(days=1)
+    if end < date.today():
+        return "انتهت"
+    return f"حوالي {end.isoformat()} (قد تتأخر إذا كانت حملة أسبق تعمل في نفس الأيام)"
+
+
 def report(active, events, sent_now, alerts, full):
     import smtplib
     lines = []
@@ -413,7 +443,19 @@ def report(active, events, sent_now, alerts, full):
             todo = sum(1 for l in leads if l["email"] and l.get("check") != "skip" and not st["leads"].get(l["email"], {}).get("sent"))
             today_n = sum(1 for s in S for x in s.get("sent", []) if x["at"][:10] == today())
             state = "موقوفة: " + st["paused"] if st.get("paused") else cfg.get("status")
+            firsts = sorted(s["sent"][0]["at"][:10] for s in sent)
+            started = firsts[0] if firsts else None
+            start_txt = f"بدأت في {started}" if started else f"تبدأ في {cfg.get('start') or 'أول يوم متاح'}"
+            total_msgs = sum(len(s.get("sent", [])) for s in S)
+            n_leads = sum(1 for l in leads if l["email"] and l.get("check") != "skip")
+            steps = len(cfg.get("followup_days", [5, 12])) + 1
+            end = est_end(cfg, firsts, todo)
             lines.append(f"<h3 dir='ltr' style='text-align:right'>{cfg.get('domain')}</h3><ul>"
+                         f"<li><b>البداية:</b> {start_txt}</li>"
+                         f"<li><b>الإيميلات المرسلة:</b> {total_msgs} من أصل {n_leads * steps} "
+                         f"({n_leads} عميلاً × {steps} رسائل)</li>"
+                         f"<li><b>النهاية المتوقعة:</b> {end}</li>"
+                         f"<li>السعر: {cfg.get('price') or '—'} · الحد اليومي: {cfg.get('daily_limit', 15)}</li>"
                          f"<li>الحالة: {state}</li><li>أُرسل اليوم: {today_n}</li>"
                          f"<li>راسلنا حتى الآن: {len(sent)} · ردّ: {rep} · رد آلي: {auto} · مرتد: {bnc} · ينتظر متابعة: {waiting} · "
                          f"انتهت متابعاته بلا رد: {done} · لم يُراسل بعد: {todo}</li></ul>")
